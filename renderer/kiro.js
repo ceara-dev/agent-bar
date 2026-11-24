@@ -165,12 +165,21 @@
   }
 
   function agentChoices() {
-    const agents = (state.snapshot?.agents || []).filter(
-      (agent) => !agent.hidden && agent.mode !== 'subagent',
-    );
+    const agents = (state.snapshot?.agents || [])
+      .filter((agent) => !agent.hidden && agent.mode !== 'subagent')
+      .sort(
+        (a, b) =>
+          (a.categoryOrder ?? 99) - (b.categoryOrder ?? 99) ||
+          String(a.categoryLabel || '').localeCompare(String(b.categoryLabel || ''), 'pt-BR') ||
+          a.name.localeCompare(b.name, 'pt-BR'),
+      );
     return [
       { value: '__general__', label: 'Geral (agente padrão)' },
-      ...agents.map((agent) => ({ value: agent.name, label: agent.name })),
+      ...agents.map((agent) => ({
+        value: agent.name,
+        label: agent.name,
+        group: agent.categoryLabel ? `${agent.categoryIcon || ''} ${agent.categoryLabel}`.trim() : null,
+      })),
     ];
   }
 
@@ -181,8 +190,21 @@
     if (!choices.some((choice) => choice.value === current)) {
       choices.push({ value: current, label: `${current} (indisponível)` });
     }
+    // Agentes agrupados por categoria; opções sem grupo ficam no topo.
+    const groups = new Map();
     for (const choice of choices) {
-      select.append(h('option', { value: choice.value, text: choice.label }));
+      const option = h('option', { value: choice.value, text: choice.label });
+      if (!choice.group) {
+        select.append(option);
+        continue;
+      }
+      if (!groups.has(choice.group)) {
+        const optgroup = document.createElement('optgroup');
+        optgroup.label = choice.group;
+        groups.set(choice.group, optgroup);
+        select.append(optgroup);
+      }
+      groups.get(choice.group).append(option);
     }
     select.value = current;
     select.addEventListener('change', () => onChange(select.value));
