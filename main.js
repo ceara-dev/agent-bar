@@ -17,6 +17,8 @@ const { SteeringStore, steeringGeneratePrompt } = require('./lib/steering');
 const { SpecStore, SpecRunner, slugify } = require('./lib/specs');
 const { HookManager } = require('./lib/hooks');
 const { ProjectWatcher } = require('./lib/watcher');
+const { shortText, inferToolDetail } = require('./lib/activity');
+const { writeSource, removeSource } = require('./lib/livestatus');
 const { EventEmitter } = require('node:events');
 
 const atlasDir = __dirname;
@@ -244,39 +246,51 @@ function updateLive(agent, state, detail = '', sessionID = null) {
     updatedAt: Date.now(),
     usage: sessionID ? usageBySession.get(sessionID) || null : null,
   };
+  if (state === 'running' && liveByAgent.get(agent)?.state !== 'running') {
+    liveStartedAt.set(agent, value.updatedAt);
+  } else if (state !== 'running') {
+    liveStartedAt.delete(agent);
+  }
   liveByAgent.set(agent, value);
   send('live:update', value);
+  publishLiveStatus();
 }
 
-function shortText(value, max = 60) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim();
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
+/* ---------- Status para a barra do sistema e o terminal ---------- */
 
-/**
- * Frase curta para o status ao vivo. Usa o nome real da ferramenta quando o
- * servidor o informou (session.tool.input.started).
- */
-function inferToolDetail(input = {}, toolName = null) {
-  const name = toolName ? String(toolName) : '';
-  const lower = name.toLowerCase();
-  const file = input.filePath || input.file_path || input.path || input.file;
-  if (input.command) return `rodando ${shortText(input.command, 48)}`;
-  if (file) {
-    const base = path.basename(String(file));
-    if (/^(read|view|cat)$/.test(lower)) return `lendo ${base}`;
-    if (/^(write|create)$/.test(lower)) return `criando ${base}`;
-    return `editando ${base}`;
-  }
-  if (input.pattern || input.query) {
-    return `buscando ${shortText(input.pattern || input.query, 40)}`;
-  }
-  if (lower === 'task' || input.subagent_type || input.subagentType) {
-    return `delegando a ${input.subagent_type || input.subagentType || 'subagente'}`;
-  }
-  if (input.url) return `acessando ${shortText(input.url, 48)}`;
-  if (name) return `usando ${name}`;
-  return 'usando ferramenta';
+// lib/livestatus: a extensão do GNOME e o `agent-bar-status` leem este arquivo.
+const LIVE_SOURCE = `interface-${process.pid}`;
+const liveStartedAt = new Map();
+let liveStatusTimer = null;
+
+function publishLiveStatus() {
+  clearTimeout(liveStatusTimer);
+  liveStatusTimer = setTimeout(() => {
+    try {
+      const waiting = new Set([...permissions.values()].map((request) => request.agent));
+      const agents = [...liveByAgent.values()]
+        .filter((live) => live.state === 'running')
+        .map((live) => {
+          const execution = activeByAgent.has(live.agent)
+            ? executions.get(activeByAgent.get(live.agent))
+            : null;
+          return {
+            agent: live.agent === '__general__' ? 'geral' : live.agent,
+            project: projectDir,
+            state: 'running',
+            detail: live.detail || '',
+            startedAt: execution
+              ? Date.parse(execution.startedAt)
+              : liveStartedAt.get(live.agent) || live.updatedAt,
+            sessionId: live.sessionId || null,
+            waiting: waiting.has(live.agent),
+          };
+        });
+      writeSource(LIVE_SOURCE, { source: 'interface', pid: process.pid, project: projectDir, agents });
+    } catch (error) {
+      console.error('[agent-bar] status ao vivo:', error.message);
+    }
+  }, 200);
 }
 
 function normalizeUsage(data = {}) {
@@ -611,6 +625,7 @@ function handleServerEvent(event) {
   if (event.type === 'permission.replied') {
     permissions.delete(data.requestID);
     send('permission:replied', { ...data, agent });
+    publishLiveStatus();
     return;
   }
 
@@ -1444,6 +1459,7 @@ function registerIpc() {
     if (!decision) throw new Error('Decisão de permissão inválida.');
     await api.replyPermission(sessionID, requestID, decision, payload.message || null);
     permissions.delete(requestID);
+    publishLiveStatus();
     return { ok: true };
   });
 
@@ -1659,6 +1675,8 @@ function shutdownSidecars() {
   if (stream) stream.stop();
   if (server) server.stop();
   if (history) history.flush();
+  clearTimeout(liveStatusTimer);
+  removeSource(LIVE_SOURCE);
 }
 
 process.on('SIGINT', () => {

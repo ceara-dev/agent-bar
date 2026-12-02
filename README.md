@@ -212,6 +212,43 @@ Início, fim e pedidos de permissão são anunciados para leitores de tela
 (`aria-live`), e as atualizações ao vivo não tiram o foco do teclado do card
 selecionado.
 
+## Barra do sistema e terminal (Linux/GNOME)
+
+Quem está trabalhando, e em qual projeto, aparece fora do app também:
+
+- **barra superior do GNOME** (extensão `agent-bar@agent-bar.local`, GNOME
+  43/44): `● atlas · CAJUEIRO-DA-PRAIA +1`, ou `⚠ prometeu aguarda você`
+  quando há permissão pendente; o menu lista cada agente com projeto, ação,
+  tempo e origem (`interface` ou `terminal`);
+- **terminal**: `agent-bar-status` (uma linha por agente), `--watch` (ao
+  vivo), `--short` (resumo para prompt/tmux) e `--json`.
+
+Fontes:
+
+- **interface**: o Agent Bar publica os agentes que rodam nele;
+- **terminal**: o TUI e o `opencode run` usam o serviço de fundo do OpenCode
+  (`opencode service`), não o servidor do Agent Bar. O `agent-bar-monitor`
+  (serviço systemd do usuário) escuta esse serviço, descobrindo o endereço
+  com `opencode service status` e usando a senha de
+  `~/.config/opencode/service.json`.
+
+As duas gravam em `$XDG_STATE_HOME/agent-bar/sources/*.json` (padrão
+`~/.local/state`), com escrita atômica; fonte de processo encerrado é
+ignorada. A extensão e o comando só leem esses arquivos.
+
+Instalação (usuário atual, sem sudo):
+
+```bash
+node scripts/install-linux.js          # ou: npm run install:linux
+systemctl --user daemon-reload
+systemctl --user enable --now agent-bar-monitor.service
+# Wayland: saia e entre na sessão, depois:
+gnome-extensions enable agent-bar@agent-bar.local
+```
+
+`node scripts/install-linux.js --remove` desfaz. Reinicie o Agent Bar para
+ele começar a publicar o status da interface.
+
 ## Servidor e tempo real
 
 O caminho principal é um servidor `opencode serve` próprio, iniciado e
@@ -495,6 +532,9 @@ agent-bar/
   preload.js           ponte mínima e segura
   lib/
     discovery.js       descoberta de agentes/comandos e prioridade
+    activity.js        frase da ação atual ("lendo app.dart", "rodando …")
+    livestatus.js      status ao vivo para a barra do sistema e o terminal
+    servicemonitor.js  sessões do serviço de fundo do OpenCode (terminal)
     categories.js      catálogo de categorias, inferência e prioridade
     frontmatter.js     parser de frontmatter
     jsonc.js           parser de JSONC

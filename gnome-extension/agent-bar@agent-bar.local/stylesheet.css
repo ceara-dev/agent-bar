@@ -1,0 +1,31 @@
+.agent-bar-dot {
+  color: #928d9a;
+  font-weight: bold;
+}
+
+.agent-bar-active .agent-bar-dot {
+  color: #c59eff;
+}
+
+.agent-bar-waiting .agent-bar-dot,
+.agent-bar-waiting-text {
+  color: #f8b359;
+}
+
+.agent-bar-label {
+  font-feature-settings: "tnum";
+}
+
+.agent-bar-menu-title {
+  font-weight: bold;
+}
+
+.agent-bar-row-title {
+  font-weight: bold;
+}
+
+.agent-bar-row-sub,
+.agent-bar-hint {
+  font-size: 0.9em;
+  color: #b9b4c0;
+}

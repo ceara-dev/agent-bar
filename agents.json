@@ -1,9 +1,14 @@
 {
-  "atlas": { "category": "planejamento", "icon": "🧭", "order": 1 },
-  "dedalo": { "category": "analise", "icon": "🏛", "order": 1 },
-  "flux": { "category": "ui", "icon": "🎨", "order": 1 },
-  "acessibilidade": { "category": "ui", "icon": "♿", "order": 2 },
-  "prometeu": { "category": "qa", "icon": "🔥", "order": 1 },
-  "ariadne": { "category": "qa", "icon": "🧵", "order": 2 },
-  "cajueiro": { "category": "dados", "icon": "📊", "order": 1 }
+  "atlas": {"category": "planejamento", "icon": "🧭", "order": 1},
+  "dedalo": {"category": "analise", "icon": "🏛", "order": 1},
+  "flux": {"category": "ui", "icon": "🎨", "order": 1},
+  "acessibilidade": {"category": "ui", "icon": "♿", "order": 2},
+  "prometeu": {"category": "qa", "icon": "🔥", "order": 1},
+  "ariadne": {"category": "qa", "icon": "🧵", "order": 2},
+  "cajueiro": {"category": "dados", "icon": "📊", "order": 1},
+  "atena": {"category": "planejamento", "icon": "🦉", "order": 0},
+  "hermes": {"category": "desenvolvimento", "icon": "📨", "order": 1},
+  "hefesto": {"category": "desenvolvimento", "icon": "🔨", "order": 2},
+  "xtos": {"category": "desenvolvimento", "icon": "🍏", "order": 3},
+  "temis": {"category": "qa", "icon": "⚖", "order": 0}
 }
