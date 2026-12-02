@@ -17,6 +17,8 @@ const { SteeringStore, steeringGeneratePrompt } = require('./lib/steering');
 const { SpecStore, SpecRunner, slugify } = require('./lib/specs');
 const { HookManager } = require('./lib/hooks');
 const { ProjectWatcher } = require('./lib/watcher');
+const { shortText, inferToolDetail } = require('./lib/activity');
+const { writeSource, removeSource } = require('./lib/livestatus');
 const { EventEmitter } = require('node:events');
 
 const atlasDir = __dirname;
@@ -53,6 +55,10 @@ const sessionInfo = new Map();
 const trackedSessions = new Set();
 const liveByAgent = new Map();
 const permissions = new Map();
+// Nome real da ferramenta (vem em session.tool.input.started, antes do called).
+const toolNames = new Map();
+// Custo e tokens acumulados por sessão (session.usage.updated traz o total).
+const usageBySession = new Map();
 let restartAttempts = 0;
 let serverRestartTimer = null;
 
@@ -232,17 +238,74 @@ function publicExecution(execution) {
 }
 
 function updateLive(agent, state, detail = '', sessionID = null) {
-  const value = { agent, state, detail, sessionId: sessionID, updatedAt: Date.now() };
+  const value = {
+    agent,
+    state,
+    detail,
+    sessionId: sessionID,
+    updatedAt: Date.now(),
+    usage: sessionID ? usageBySession.get(sessionID) || null : null,
+  };
+  if (state === 'running' && liveByAgent.get(agent)?.state !== 'running') {
+    liveStartedAt.set(agent, value.updatedAt);
+  } else if (state !== 'running') {
+    liveStartedAt.delete(agent);
+  }
   liveByAgent.set(agent, value);
   send('live:update', value);
+  publishLiveStatus();
 }
 
-function inferToolDetail(input = {}) {
-  if (input.command) return 'rodando bash';
-  const file = input.filePath || input.file_path || input.path || input.file;
-  if (file) return `editando ${path.basename(String(file))}`;
-  if (input.pattern || input.query) return 'buscando';
-  return 'usando ferramenta';
+/* ---------- Status para a barra do sistema e o terminal ---------- */
+
+// lib/livestatus: a extensão do GNOME e o `agent-bar-status` leem este arquivo.
+const LIVE_SOURCE = `interface-${process.pid}`;
+const liveStartedAt = new Map();
+let liveStatusTimer = null;
+
+function publishLiveStatus() {
+  clearTimeout(liveStatusTimer);
+  liveStatusTimer = setTimeout(() => {
+    try {
+      const waiting = new Set([...permissions.values()].map((request) => request.agent));
+      const agents = [...liveByAgent.values()]
+        .filter((live) => live.state === 'running')
+        .map((live) => {
+          const execution = activeByAgent.has(live.agent)
+            ? executions.get(activeByAgent.get(live.agent))
+            : null;
+          return {
+            agent: live.agent === '__general__' ? 'geral' : live.agent,
+            project: projectDir,
+            state: 'running',
+            detail: live.detail || '',
+            startedAt: execution
+              ? Date.parse(execution.startedAt)
+              : liveStartedAt.get(live.agent) || live.updatedAt,
+            sessionId: live.sessionId || null,
+            waiting: waiting.has(live.agent),
+          };
+        });
+      writeSource(LIVE_SOURCE, { source: 'interface', pid: process.pid, project: projectDir, agents });
+    } catch (error) {
+      console.error('[agent-bar] status ao vivo:', error.message);
+    }
+  }, 200);
+}
+
+function normalizeUsage(data = {}) {
+  const tokens = data.tokens || {};
+  const cache = tokens.cache || {};
+  const usage = {
+    cost: Number.isFinite(Number(data.cost)) ? Number(data.cost) : 0,
+    input: Number(tokens.input) || 0,
+    output: Number(tokens.output) || 0,
+    reasoning: Number(tokens.reasoning) || 0,
+    cacheRead: Number(cache.read) || 0,
+    cacheWrite: Number(cache.write) || 0,
+  };
+  usage.total = usage.input + usage.output + usage.reasoning;
+  return usage;
 }
 
 function normalizeFilePath(value) {
@@ -291,7 +354,8 @@ function finalizeExecution(sessionID, status) {
   });
   emitRunFinished(execution, status);
 
-  const uiStatus = status === 'succeeded' ? 'done' : 'error';
+  const uiStatus =
+    status === 'succeeded' ? 'done' : status === 'interrupted' ? 'interrupted' : 'error';
   send('run:event', {
     type: 'exit',
     executionId,
@@ -302,6 +366,7 @@ function finalizeExecution(sessionID, status) {
     status: uiStatus,
     server: true,
     finishedAt: execution.finishedAt,
+    usage: usageBySession.get(sessionID) || null,
   });
   send('activity:event', {
     type: 'status',
@@ -310,7 +375,11 @@ function finalizeExecution(sessionID, status) {
     status,
     at: execution.finishedAt,
   });
-  updateLive(execution.agent, uiStatus, uiStatus === 'done' ? 'concluído' : 'erro', sessionID);
+  updateLive(execution.agent, uiStatus, statusDetail(uiStatus), sessionID);
+}
+
+function statusDetail(uiStatus) {
+  return uiStatus === 'done' ? 'concluído' : uiStatus === 'interrupted' ? 'interrompido' : 'erro';
 }
 
 function handleServerEvent(event) {
@@ -365,6 +434,51 @@ function handleServerEvent(event) {
 
   ensureTrackedSession(sessionID, { agent });
 
+  if (event.type === 'session.tool.input.started') {
+    if (data.id && data.name) toolNames.set(data.id, String(data.name));
+    updateLive(agent, 'running', `preparando ${data.name || 'ferramenta'}`, sessionID);
+    return;
+  }
+
+  if (event.type === 'session.reasoning.started') {
+    updateLive(agent, 'running', 'pensando', sessionID);
+    return;
+  }
+
+  if (event.type === 'session.step.started') {
+    updateLive(agent, 'running', 'processando', sessionID);
+    return;
+  }
+
+  if (event.type === 'session.retry.scheduled') {
+    const attempt = Number(data.attempt) || 1;
+    const reason = data.error?.message || data.error?.type || 'erro temporário';
+    const message = `Nova tentativa ${attempt}: ${shortText(reason, 160)}`;
+    // recordError só acrescenta ao log; recordStatus trocaria o status do índice.
+    if (!managedByMeeting) history.recordError(sessionID, message);
+    send('activity:event', {
+      type: 'retry',
+      sessionID,
+      agent,
+      attempt,
+      message,
+      at: data.at || null,
+      created: event.created,
+    });
+    updateLive(agent, 'running', `nova tentativa ${attempt}`, sessionID);
+    return;
+  }
+
+  if (event.type === 'session.usage.updated') {
+    const usage = normalizeUsage(data);
+    usageBySession.set(sessionID, usage);
+    if (execution) execution.usage = usage;
+    send('activity:event', { type: 'usage', sessionID, agent, usage, created: event.created });
+    const live = liveByAgent.get(agent);
+    if (live && live.sessionId === sessionID) updateLive(agent, live.state, live.detail, sessionID);
+    return;
+  }
+
   if (event.type === 'session.text.delta') {
     const chunk = data.delta || '';
     if (execution) {
@@ -409,12 +523,13 @@ function handleServerEvent(event) {
   }
 
   if (event.type === 'session.tool.called') {
-    const detail = inferToolDetail(data.input || {});
+    const toolName = toolNames.get(data.id) || null;
+    const detail = inferToolDetail(data.input || {}, toolName);
     if (!managedByMeeting) {
       history.recordTool(sessionID, {
         phase: 'called',
         toolId: data.id,
-        name: detail,
+        name: toolName ? `${toolName} · ${detail}` : detail,
         input: data.input,
         status: 'running',
       });
@@ -426,6 +541,7 @@ function handleServerEvent(event) {
       sessionID,
       agent,
       toolId: data.id,
+      toolName,
       detail,
       input: data.input,
       created: event.created,
@@ -436,11 +552,13 @@ function handleServerEvent(event) {
 
   if (event.type === 'session.tool.success' || event.type === 'session.tool.failed') {
     const failed = event.type === 'session.tool.failed';
+    const toolName = toolNames.get(data.id) || 'ferramenta';
+    toolNames.delete(data.id);
     if (!managedByMeeting) {
       history.recordTool(sessionID, {
         phase: failed ? 'failed' : 'success',
         toolId: data.id,
-        name: 'ferramenta',
+        name: toolName,
         input: data.input,
         content: data.content,
         status: failed ? 'error' : 'ok',
@@ -507,6 +625,7 @@ function handleServerEvent(event) {
   if (event.type === 'permission.replied') {
     permissions.delete(data.requestID);
     send('permission:replied', { ...data, agent });
+    publishLiveStatus();
     return;
   }
 
@@ -1340,6 +1459,7 @@ function registerIpc() {
     if (!decision) throw new Error('Decisão de permissão inválida.');
     await api.replyPermission(sessionID, requestID, decision, payload.message || null);
     permissions.delete(requestID);
+    publishLiveStatus();
     return { ok: true };
   });
 
@@ -1497,7 +1617,12 @@ app.whenReady().then(async () => {
     }
 
     if (event.type === 'exit') {
-      const status = event.status === 'done' ? 'succeeded' : 'failed';
+      const status =
+        event.status === 'done'
+          ? 'succeeded'
+          : event.status === 'interrupted'
+            ? 'interrupted'
+            : 'failed';
       if (execution.sessionId) {
         if (execution.lastText) {
           history.recordText(execution.sessionId, execution.lastText);
@@ -1517,7 +1642,9 @@ app.whenReady().then(async () => {
       if (execution.sessionId) activeBySession.delete(execution.sessionId);
       execution.status = status;
       execution.finishedAt = new Date().toISOString();
-      updateLive(execution.agent, event.status === 'done' ? 'done' : 'error', event.status);
+      const uiStatus =
+        status === 'succeeded' ? 'done' : status === 'interrupted' ? 'interrupted' : 'error';
+      updateLive(execution.agent, uiStatus, statusDetail(uiStatus), execution.sessionId);
       emitRunFinished(execution, status);
     }
 
@@ -1548,6 +1675,8 @@ function shutdownSidecars() {
   if (stream) stream.stop();
   if (server) server.stop();
   if (history) history.flush();
+  clearTimeout(liveStatusTimer);
+  removeSource(LIVE_SOURCE);
 }
 
 process.on('SIGINT', () => {

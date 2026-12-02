@@ -2,6 +2,12 @@
 
 const api = window.agentBar;
 const FAVORITES_KEY = 'agentBar.favorites';
+const CATEGORY_FILTER_KEY = 'agentBar.categoryFilter';
+const COLLAPSED_KEY = 'agentBar.collapsedCategories';
+const MASCOTS_KEY = 'agentBar.mascots';
+// Quanto tempo um trabalho finalizado continua no painel ao vivo.
+const WORK_KEEP_MS = 30 * 60 * 1000;
+const WORK_KEEP_FINISHED = 6;
 const GENERAL_AGENT = {
   name: '__general__',
   description: 'Comandos sem agente associado e prompts com o agente padrão.',
@@ -15,6 +21,11 @@ const GENERAL_AGENT = {
   color: null,
   icon: '▣',
   order: 999,
+  category: 'opencode',
+  categoryLabel: 'OpenCode (embutidos)',
+  categoryIcon: '⚙',
+  categoryOrder: 90,
+  categorySource: 'embutido',
 };
 
 let itemCounter = 0;
@@ -54,6 +65,13 @@ const state = {
   searchIndex: 0,
   focusCommand: null,
   historyReady: false,
+  // Painel "Trabalho ao vivo": agente -> entrada de trabalho.
+  work: new Map(),
+  usageBySession: new Map(),
+  categoryFilter: 'all',
+  collapsedCategories: new Set(),
+  // Rostos dos agentes (renderer/mascot.js); o botão "Mascotes" desliga.
+  mascots: true,
 };
 
 const el = (id) => document.getElementById(id);
@@ -80,7 +98,129 @@ function loadFavorites() {
 }
 
 function saveFavorites() {
-  localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.from(state.favorites)));
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.from(state.favorites)));
+  } catch {
+    // armazenamento indisponível: favoritos valem só nesta sessão
+  }
+}
+
+function loadCategoryPrefs() {
+  try {
+    state.categoryFilter = localStorage.getItem(CATEGORY_FILTER_KEY) || 'all';
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]');
+    state.collapsedCategories = new Set(
+      Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : [],
+    );
+  } catch {
+    state.categoryFilter = 'all';
+    state.collapsedCategories = new Set();
+  }
+}
+
+function saveCategoryPrefs() {
+  try {
+    localStorage.setItem(CATEGORY_FILTER_KEY, state.categoryFilter);
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(Array.from(state.collapsedCategories)));
+  } catch {
+    // ignora
+  }
+}
+
+function loadMascotPref() {
+  try {
+    state.mascots = localStorage.getItem(MASCOTS_KEY) !== 'off';
+  } catch {
+    state.mascots = true;
+  }
+}
+
+function setMascots(enabled) {
+  state.mascots = enabled;
+  try {
+    localStorage.setItem(MASCOTS_KEY, enabled ? 'on' : 'off');
+  } catch {
+    // vale só nesta sessão
+  }
+  renderMascotToggle();
+  renderChips();
+  if (state.activeAgentName) renderModalHeader();
+}
+
+function renderMascotToggle() {
+  const button = el('mascot-toggle');
+  if (!button) return;
+  button.setAttribute('aria-pressed', String(state.mascots));
+  button.classList.toggle('active', state.mascots);
+  button.title = state.mascots
+    ? 'Mascotes ligados: o rosto mostra o estado do agente. Clique para usar ícones.'
+    : 'Mascotes desligados. Clique para mostrar o rosto de cada agente.';
+}
+
+/** Estado usado pela expressão do mascote. */
+function mascotStateFor(name, { status, detail } = {}) {
+  const live = liveFor(name);
+  return {
+    status: status || statusFor(name),
+    detail: detail ?? (live?.state === 'running' ? live.detail : ''),
+    waiting: pendingPermissionsFor(name) > 0,
+  };
+}
+
+/** Rosto do agente quando os mascotes estão ligados; senão, ícone/iniciais. */
+function fillAgentIcon(node, agent, mascotState) {
+  node.replaceChildren();
+  node.removeAttribute('style');
+  node.classList.toggle('mascot-icon', false);
+  if (state.mascots && window.AgentMascot && agent && agent.name !== '__general__') {
+    node.classList.add('mascot-icon');
+    node.appendChild(window.AgentMascot.create(agent, mascotState || mascotStateFor(agent.name)));
+    return node;
+  }
+  node.textContent = agent?.icon || initials(agent?.name);
+  applyAgentStyle(node, agent || {});
+  return node;
+}
+
+function announce(message) {
+  const node = el('live-announcer');
+  if (!node) return;
+  // Limpar antes força a releitura de mensagens repetidas.
+  node.textContent = '';
+  setTimeout(() => {
+    node.textContent = message;
+  }, 30);
+}
+
+function formatElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
+
+function formatUsage(usage) {
+  if (!usage) return '';
+  const parts = [];
+  if (usage.total) {
+    parts.push(
+      usage.total >= 1000 ? `${(usage.total / 1000).toFixed(1)}k tokens` : `${usage.total} tokens`,
+    );
+  }
+  if (usage.cost) parts.push(`US$ ${usage.cost < 0.01 ? usage.cost.toFixed(4) : usage.cost.toFixed(2)}`);
+  return parts.join(' · ');
+}
+
+function categoryOf(agent) {
+  return {
+    id: agent?.category || 'outros',
+    label: agent?.categoryLabel || 'Outros',
+    icon: agent?.categoryIcon || '◆',
+    order: Number.isFinite(agent?.categoryOrder) ? agent.categoryOrder : 99,
+    source: agent?.categorySource || 'padrão',
+  };
 }
 
 function toast(message, type = '') {
@@ -203,6 +343,7 @@ function sortAgents(list) {
 
 function createChip(agent) {
   const chip = create('div', 'chip');
+  chip.setAttribute('role', 'listitem');
   if (state.favorites.has(agent.name)) chip.classList.add('is-favorite');
   const status = statusFor(agent.name);
   if (status === 'running') chip.classList.add('is-running');
@@ -210,10 +351,10 @@ function createChip(agent) {
 
   const main = create('button', 'chip-main');
   main.type = 'button';
+  main.dataset.agent = agent.name;
   main.title = `${agent.name} · ${statusLabel(status)}${agent.description ? ` · ${agent.description}` : ''}`;
 
-  const icon = create('div', 'agent-icon', agent.icon || initials(agent.name));
-  applyAgentStyle(icon, agent);
+  const icon = fillAgentIcon(create('div', 'agent-icon'), agent, mascotStateFor(agent.name, { status }));
 
   const copy = create('div', 'chip-copy');
   const nameRow = create('div', 'chip-name');
@@ -230,11 +371,19 @@ function createChip(agent) {
   }
 
   const live = liveFor(agent.name);
-  const subText =
-    live && live.state === 'running'
-      ? live.detail || 'rodando'
-      : agent.model || agent.description || 'sem descrição';
-  const sub = create('div', 'chip-sub', subText);
+  const work = workFor(agent.name);
+  const isLive = live && live.state === 'running';
+  const sub = create(
+    'div',
+    'chip-sub',
+    isLive ? live.detail || 'rodando' : agent.model || agent.description || 'sem descrição',
+  );
+  if (isLive && work && work.status === 'running') {
+    // O relógio de 1 s (tickClocks) mantém este tempo atualizado.
+    const elapsed = create('span', 'chip-elapsed', ` · ${formatElapsed(Date.now() - work.startedAt)}`);
+    elapsed.dataset.started = String(work.startedAt);
+    sub.appendChild(elapsed);
+  }
 
   copy.append(nameRow, badgeRow, sub);
   main.append(icon, copy);
@@ -242,7 +391,10 @@ function createChip(agent) {
 
   const star = create('button', 'star-button', state.favorites.has(agent.name) ? '★' : '☆');
   star.type = 'button';
+  star.dataset.agent = agent.name;
   star.title = state.favorites.has(agent.name) ? 'Remover dos favoritos' : 'Fixar no início';
+  star.setAttribute('aria-label', `${star.title}: ${agent.name}`);
+  star.setAttribute('aria-pressed', String(state.favorites.has(agent.name)));
   if (state.favorites.has(agent.name)) star.classList.add('active');
   star.addEventListener('click', (event) => {
     event.stopPropagation();
@@ -255,9 +407,11 @@ function createChip(agent) {
 
 function createGeneralChip() {
   const chip = create('div', 'chip is-general');
+  chip.setAttribute('role', 'listitem');
   const status = statusFor('__general__');
   const main = create('button', 'chip-main');
   main.type = 'button';
+  main.dataset.agent = '__general__';
   const icon = create('div', 'agent-icon', GENERAL_AGENT.icon);
   const copy = create('div', 'chip-copy');
   const nameRow = create('div', 'chip-name');
@@ -305,22 +459,139 @@ function renderChips() {
   }
 
   const agents = visibleAgents();
-  const primary = sortAgents(agents.filter((agent) => agent.mode !== 'subagent'));
-  const subagents = sortAgents(agents.filter((agent) => agent.mode === 'subagent'));
   const generalCommands = (snapshot.commands || []).filter((command) => command.group === '__general__');
+  const groups = groupByCategory(agents, generalCommands.length > 0);
 
-  const primaryBar = el('primary-bar');
-  const subagentBar = el('subagent-bar');
-  primaryBar.replaceChildren();
-  subagentBar.replaceChildren();
+  // Um filtro salvo para uma categoria que sumiu volta para "todas".
+  if (state.categoryFilter !== 'all' && !groups.some((group) => group.id === state.categoryFilter)) {
+    state.categoryFilter = 'all';
+  }
 
-  if (generalCommands.length > 0) primaryBar.appendChild(createGeneralChip());
-  for (const agent of primary) primaryBar.appendChild(createChip(agent));
-  for (const agent of subagents) subagentBar.appendChild(createChip(agent));
+  // Re-renderizar a cada evento ao vivo não pode roubar o foco do teclado.
+  const focusedAgent = document.activeElement?.closest?.('#category-groups')
+    ? document.activeElement.dataset.agent || null
+    : null;
+  const focusedStar = document.activeElement?.classList?.contains('star-button')
+    ? document.activeElement.dataset.agent || null
+    : null;
 
-  el('primary-count').textContent = String(primary.length + (generalCommands.length ? 1 : 0));
-  el('subagent-count').textContent = String(subagents.length);
+  renderCategoryFilter(groups);
+
+  const container = el('category-groups');
+  container.replaceChildren();
+  for (const group of groups) {
+    if (state.categoryFilter !== 'all' && state.categoryFilter !== group.id) continue;
+    container.appendChild(renderCategoryGroup(group));
+  }
+
+  if (focusedAgent || focusedStar) {
+    const selector = focusedStar
+      ? `.star-button[data-agent="${CSS.escape(focusedStar)}"]`
+      : `.chip-main[data-agent="${CSS.escape(focusedAgent)}"]`;
+    container.querySelector(selector)?.focus({ preventScroll: true });
+  }
+
   el('empty-state').classList.toggle('hidden', agents.length > 0 || generalCommands.length > 0);
+  renderWorkBoard();
+}
+
+/**
+ * Agrupa por categoria. Dentro do grupo: favoritos, `order`, nome; subagentes
+ * depois dos agentes que podem ser chamados direto.
+ */
+function groupByCategory(agents, includeGeneral) {
+  const map = new Map();
+  const ensure = (category) => {
+    if (!map.has(category.id)) map.set(category.id, { ...category, agents: [], general: false });
+    return map.get(category.id);
+  };
+
+  for (const agent of agents) ensure(categoryOf(agent)).agents.push(agent);
+  if (includeGeneral) ensure(categoryOf(GENERAL_AGENT)).general = true;
+
+  const groups = Array.from(map.values());
+  for (const group of groups) {
+    const primary = sortAgents(group.agents.filter((agent) => agent.mode !== 'subagent'));
+    const subagents = sortAgents(group.agents.filter((agent) => agent.mode === 'subagent'));
+    group.agents = [...primary, ...subagents];
+    group.running = group.agents.filter((agent) => statusFor(agent.name) === 'running').length;
+  }
+  return groups.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label, 'pt-BR'));
+}
+
+function renderCategoryFilter(groups) {
+  const bar = el('category-filter');
+  bar.replaceChildren();
+  const total = groups.reduce((sum, group) => sum + group.agents.length + (group.general ? 1 : 0), 0);
+  const running = groups.reduce((sum, group) => sum + group.running, 0);
+
+  const makePill = (id, label, count, runningCount, icon = '') => {
+    const pill = create('button', 'category-pill');
+    pill.type = 'button';
+    pill.dataset.category = id;
+    const active = state.categoryFilter === id;
+    pill.classList.toggle('active', active);
+    pill.setAttribute('aria-pressed', String(active));
+    if (icon) pill.appendChild(create('span', 'category-pill-icon', icon));
+    pill.appendChild(create('span', '', label));
+    pill.appendChild(create('span', 'category-pill-count', String(count)));
+    if (runningCount > 0) {
+      const live = create('span', 'category-pill-live', `${runningCount} ao vivo`);
+      pill.appendChild(live);
+    }
+    pill.title = runningCount > 0 ? `${label}: ${count} agentes, ${runningCount} rodando` : `${label}: ${count} agentes`;
+    pill.addEventListener('click', () => {
+      state.categoryFilter = id;
+      saveCategoryPrefs();
+      renderChips();
+    });
+    return pill;
+  };
+
+  bar.appendChild(makePill('all', 'Todas', total, running));
+  for (const group of groups) {
+    bar.appendChild(
+      makePill(group.id, group.label, group.agents.length + (group.general ? 1 : 0), group.running, group.icon),
+    );
+  }
+}
+
+function renderCategoryGroup(group) {
+  const section = create('section', 'agent-group category-group');
+  section.dataset.category = group.id;
+  const collapsed = state.collapsedCategories.has(group.id) && state.categoryFilter === 'all';
+
+  const heading = create('div', 'group-heading');
+  const toggle = create('button', 'group-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  const headingId = `category-heading-${group.id}`;
+  const title = create('h2', '', '');
+  title.id = headingId;
+  title.append(create('span', 'category-icon', group.icon), create('span', '', group.label));
+  toggle.append(create('span', 'group-caret', collapsed ? '▸' : '▾'), title);
+  toggle.title = collapsed ? 'Expandir categoria' : 'Recolher categoria';
+  toggle.addEventListener('click', () => {
+    if (state.collapsedCategories.has(group.id)) state.collapsedCategories.delete(group.id);
+    else state.collapsedCategories.add(group.id);
+    saveCategoryPrefs();
+    renderChips();
+  });
+  heading.appendChild(toggle);
+
+  const countText = `${group.agents.length + (group.general ? 1 : 0)}${group.running ? ` · ${group.running} rodando` : ''}`;
+  heading.appendChild(create('span', 'muted', countText));
+  section.setAttribute('aria-labelledby', headingId);
+  section.appendChild(heading);
+
+  if (!collapsed) {
+    const bar = create('div', 'chip-bar');
+    bar.setAttribute('role', 'list');
+    if (group.general) bar.appendChild(createGeneralChip());
+    for (const agent of group.agents) bar.appendChild(createChip(agent));
+    section.appendChild(bar);
+  }
+  return section;
 }
 
 function renderServerStatus() {
@@ -338,6 +609,216 @@ function renderServerStatus() {
     return;
   }
   node.textContent = `Servidor indisponível${state.server.reason ? ` — ${state.server.reason}` : ''}`;
+}
+
+/* ---------- Trabalho ao vivo ---------- */
+
+function toMs(value) {
+  if (Number.isFinite(value)) return value;
+  const parsed = new Date(value || Date.now()).getTime();
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function startWork(agentName, { executionId = null, sessionId = null, startedAt = null, prompt = '' } = {}) {
+  const entry = {
+    agent: agentName,
+    executionId,
+    sessionId,
+    startedAt: toMs(startedAt),
+    endedAt: null,
+    status: 'running',
+    detail: 'iniciando',
+    prompt: String(prompt || '').trim(),
+    tools: 0,
+    files: new Set(),
+    lastFile: null,
+    usage: sessionId ? state.usageBySession.get(sessionId) || null : null,
+    retry: 0,
+  };
+  state.work.set(agentName, entry);
+  return entry;
+}
+
+function workFor(agentName) {
+  return state.work.get(agentName) || null;
+}
+
+function finishWork(agentName, status, detail = '') {
+  const entry = workFor(agentName);
+  if (!entry || entry.status !== 'running') return null;
+  entry.status = status;
+  entry.endedAt = Date.now();
+  entry.detail = detail || statusLabel(status);
+  pruneWork();
+  return entry;
+}
+
+function pruneWork() {
+  const now = Date.now();
+  const finished = [...state.work.values()]
+    .filter((entry) => entry.status !== 'running')
+    .sort((a, b) => b.endedAt - a.endedAt);
+  finished.forEach((entry, index) => {
+    if (index >= WORK_KEEP_FINISHED || now - entry.endedAt > WORK_KEEP_MS) {
+      state.work.delete(entry.agent);
+    }
+  });
+}
+
+function pendingPermissionsFor(agentName) {
+  return state.permissions.filter((request) => request.agent === agentName).length;
+}
+
+function renderWorkBoard() {
+  const list = el('work-list');
+  if (!list) return;
+  pruneWork();
+
+  const entries = [...state.work.values()];
+  const running = entries
+    .filter((entry) => entry.status === 'running')
+    .sort((a, b) => a.startedAt - b.startedAt);
+  const finished = entries
+    .filter((entry) => entry.status !== 'running')
+    .sort((a, b) => b.endedAt - a.endedAt);
+  const waiting = running.filter((entry) => pendingPermissionsFor(entry.agent) > 0).length;
+
+  const summary = [];
+  summary.push(running.length ? `${running.length} rodando` : 'nenhum agente rodando');
+  if (waiting) summary.push(`${waiting} aguardando você`);
+  if (finished.length) summary.push(`${finished.length} finalizados`);
+  el('work-summary').textContent = summary.join(' · ');
+  el('work-clear').classList.toggle('hidden', finished.length === 0);
+  el('work-board').classList.toggle('is-active', running.length > 0);
+
+  list.replaceChildren();
+  if (entries.length === 0) {
+    list.appendChild(
+      create(
+        'div',
+        'work-empty',
+        'Quando um agente começar a trabalhar, você acompanha aqui o que ele está fazendo, há quanto tempo, os arquivos tocados e o custo.',
+      ),
+    );
+    return;
+  }
+  for (const entry of [...running, ...finished]) list.appendChild(workCard(entry));
+}
+
+function workCard(entry) {
+  const agent = agentByName(entry.agent) || {
+    name: entry.agent,
+    icon: null,
+    color: null,
+    category: 'outros',
+    categoryLabel: 'Outros',
+    categoryIcon: '◆',
+  };
+  const category = categoryOf(agent);
+  const waiting = entry.status === 'running' ? pendingPermissionsFor(entry.agent) : 0;
+
+  const card = create('article', `work-card ${entry.status}`);
+  card.setAttribute('role', 'listitem');
+  if (waiting) card.classList.add('is-waiting');
+
+  const icon = fillAgentIcon(create('div', 'agent-icon'), agent, {
+    status: entry.status,
+    detail: entry.status === 'running' ? entry.detail : '',
+    waiting: waiting > 0,
+  });
+
+  const body = create('div', 'work-body');
+
+  const head = create('div', 'work-head');
+  const name = create('span', 'work-name', entry.agent === '__general__' ? 'Geral' : entry.agent);
+  head.append(statusDot(entry.status), name);
+  head.appendChild(create('span', 'work-category', `${category.icon} ${category.label}`));
+  const elapsed = create('span', 'work-elapsed mono');
+  elapsed.dataset.started = String(entry.startedAt);
+  if (entry.endedAt) elapsed.dataset.ended = String(entry.endedAt);
+  elapsed.textContent = formatElapsed((entry.endedAt || Date.now()) - entry.startedAt);
+  head.appendChild(elapsed);
+
+  const detailText = waiting
+    ? `aguardando sua permissão${waiting > 1 ? ` (${waiting})` : ''}`
+    : entry.status === 'running'
+      ? entry.detail || 'rodando'
+      : statusLabel(entry.status);
+  const detail = create('div', 'work-detail', detailText);
+
+  const meta = create('div', 'work-meta');
+  if (entry.prompt) {
+    const prompt = create('span', 'work-prompt', entry.prompt.split('\n')[0].slice(0, 140));
+    prompt.title = entry.prompt;
+    meta.appendChild(prompt);
+  }
+  const stats = [];
+  stats.push(`${entry.tools} ${entry.tools === 1 ? 'ferramenta' : 'ferramentas'}`);
+  stats.push(`${entry.files.size} ${entry.files.size === 1 ? 'arquivo' : 'arquivos'}`);
+  if (entry.retry) stats.push(`${entry.retry} ${entry.retry === 1 ? 'nova tentativa' : 'novas tentativas'}`);
+  const usage = formatUsage(entry.usage);
+  if (usage) stats.push(usage);
+  meta.appendChild(create('span', 'work-stats mono', stats.join(' · ')));
+
+  body.append(head, detail, meta);
+
+  if (entry.lastFile) {
+    const file = create('button', 'file-chip work-file', pathBasename(entry.lastFile));
+    file.type = 'button';
+    file.title = `Abrir ${entry.lastFile}`;
+    file.addEventListener('click', () => openFile(entry.lastFile));
+    body.appendChild(file);
+  }
+
+  const actions = create('div', 'work-actions');
+  const open = create('button', 'button ghost small', waiting ? 'Responder' : 'Abrir');
+  open.type = 'button';
+  open.setAttribute('aria-label', `${waiting ? 'Responder' : 'Abrir'} ${entry.agent}`);
+  open.addEventListener('click', () => {
+    if (agentByName(entry.agent)) openAgent(entry.agent);
+  });
+  actions.appendChild(open);
+
+  const executionId = state.activeExecutionByAgent.get(entry.agent);
+  if (entry.status === 'running' && executionId) {
+    const stop = create('button', 'button danger small', 'Parar');
+    stop.type = 'button';
+    stop.setAttribute('aria-label', `Parar ${entry.agent}`);
+    stop.addEventListener('click', () => stopExecution(entry.agent));
+    actions.appendChild(stop);
+  }
+
+  card.append(icon, body, actions);
+  return card;
+}
+
+async function stopExecution(agentName) {
+  const executionId = state.activeExecutionByAgent.get(agentName);
+  if (!executionId) return;
+  try {
+    const result = await api.cancel(executionId);
+    if (!result.ok) toast(result.message || 'Não foi possível parar.', 'error');
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+}
+
+/** Atualiza só os relógios; não redesenha o painel. */
+function tickClocks() {
+  const now = Date.now();
+  document.querySelectorAll('.work-elapsed[data-started]').forEach((node) => {
+    if (node.dataset.ended) return;
+    node.textContent = formatElapsed(now - Number(node.dataset.started));
+  });
+  document.querySelectorAll('.chip-elapsed[data-started]').forEach((node) => {
+    node.textContent = ` · ${formatElapsed(now - Number(node.dataset.started))}`;
+  });
+  if (state.activeAgentName && state.activeTab === 'activity') {
+    const entry = workFor(state.activeAgentName);
+    if (entry && entry.status === 'running' && entry.sessionId === state.activitySession) {
+      el('activity-duration').textContent = `rodando há ${formatElapsed(now - entry.startedAt)}`;
+    }
+  }
 }
 
 /* ---------- Modal ---------- */
@@ -402,9 +883,7 @@ function renderModalHeader() {
   const agent = agentByName(state.activeAgentName);
   if (!agent) return;
 
-  const icon = el('modal-icon');
-  icon.textContent = agent.icon || initials(agent.name);
-  applyAgentStyle(icon, agent);
+  fillAgentIcon(el('modal-icon'), agent);
 
   el('modal-title').textContent = agent.name === '__general__' ? 'Geral' : agent.name;
   el('modal-description').textContent = agent.description || 'Sem descrição.';
@@ -416,6 +895,10 @@ function renderModalHeader() {
 
   const badges = el('modal-badges');
   badges.replaceChildren();
+  const category = categoryOf(agent);
+  const categoryBadge = badge(`${category.icon} ${category.label}`, 'category');
+  categoryBadge.title = `Categoria (${category.source}). Mude em agents.json com "category".`;
+  badges.appendChild(categoryBadge);
   badges.appendChild(badge(originLabel(agent.origin), agent.origin));
   badges.appendChild(badge(modeLabel(agent.mode), 'mode'));
   if (agent.warning) {
@@ -459,6 +942,8 @@ function switchTab(tab) {
 function renderActivityStatus() {
   const agent = agentByName(state.activeAgentName);
   if (!agent) return;
+  // O rosto do cabeçalho acompanha o estado ao vivo.
+  if (state.mascots) fillAgentIcon(el('modal-icon'), agent);
   const live = liveFor(agent.name);
   const status = live?.state || statusFor(agent.name);
   const executionId = state.activeExecutionByAgent.get(agent.name);
@@ -471,13 +956,22 @@ function renderActivityStatus() {
         : status === 'done' || status === 'succeeded'
           ? 'var(--green)'
           : 'var(--muted-strong)';
+  el('activity-detail').textContent =
+    status === 'running' && live?.detail ? `· ${live.detail}` : '';
   el('activity-session').textContent = state.activitySession ? `· ${state.activitySession}` : '';
+  const usage = formatUsage(state.usageBySession.get(state.activitySession));
+  el('activity-usage').textContent = usage ? `· ${usage}` : '';
   el('activity-stop').classList.toggle('hidden', !executionId);
 
+  const work = workFor(agent.name);
   const entry = state.history.find((item) => item.id === state.activitySession);
-  el('activity-duration').textContent = entry
-    ? `duração ${formatDuration(entry.startedAt, entry.endedAt)}`
-    : '';
+  if (work && work.status === 'running' && work.sessionId === state.activitySession) {
+    el('activity-duration').textContent = `rodando há ${formatElapsed(Date.now() - work.startedAt)}`;
+  } else {
+    el('activity-duration').textContent = entry
+      ? `duração ${formatDuration(entry.startedAt, entry.endedAt)}`
+      : '';
+  }
 
   const resumeSession = state.resumeSessionByAgent.get(agent.name);
   const resume = el('resume-banner');
@@ -642,7 +1136,9 @@ function renderTimelineItem(item, { live = false } = {}) {
           ? 'Permissão'
           : item.kind === 'error'
             ? 'Erro'
-            : 'Status';
+            : item.kind === 'retry'
+              ? 'Nova tentativa'
+              : 'Status';
   head.appendChild(create('span', 'timeline-title', title));
   if (item.agent) head.appendChild(create('span', 'badge mode', item.agent));
   head.appendChild(create('span', '', formatTime(item.ts)));
@@ -796,13 +1292,37 @@ function handleActivityEvent(event) {
     return;
   }
 
+  if (event.type === 'usage') {
+    state.usageBySession.set(sessionID, event.usage);
+    const entry = workFor(agent);
+    if (entry && (entry.sessionId === sessionID || !entry.sessionId)) entry.usage = event.usage;
+    if (state.activeAgentName === agent && state.activitySession === sessionID) renderActivityStatus();
+    scheduleChips();
+    return;
+  }
+
+  if (event.type === 'retry') {
+    const entry = workFor(agent);
+    if (entry && entry.status === 'running') entry.retry = Math.max(entry.retry, Number(event.attempt) || 1);
+    addTimelineItem(sessionID, {
+      id: nextItemId(),
+      kind: 'retry',
+      ts: new Date().toISOString(),
+      text: event.message || 'Nova tentativa',
+    });
+    scheduleChips();
+    return;
+  }
+
   if (event.type === 'tool.called') {
+    const entry = workFor(agent);
+    if (entry && entry.status === 'running') entry.tools += 1;
     addTimelineItem(sessionID, {
       id: nextItemId(),
       kind: 'tool',
       ts: event.created ? new Date(event.created).toISOString() : new Date().toISOString(),
       toolId: event.toolId,
-      name: event.detail || 'ferramenta',
+      name: event.toolName ? `${event.toolName} · ${event.detail || ''}`.trim() : event.detail || 'ferramenta',
       input: event.input ? JSON.stringify(event.input, null, 2) : null,
       content: null,
       status: 'running',
@@ -827,6 +1347,7 @@ function handleActivityEvent(event) {
   }
 
   if (event.type === 'file' || event.type === 'filesystem.changed') {
+    noteWorkFile(agent, event.file);
     addTimelineItem(sessionID, {
       id: nextItemId(),
       kind: 'file',
@@ -839,6 +1360,7 @@ function handleActivityEvent(event) {
 
   if (event.type === 'step.ended') {
     for (const file of event.files || []) {
+      noteWorkFile(agent, file);
       addTimelineItem(sessionID, {
         id: nextItemId(),
         kind: 'file',
@@ -871,6 +1393,15 @@ function handleActivityEvent(event) {
   }
 }
 
+function noteWorkFile(agentName, file) {
+  if (!file) return;
+  const entry = workFor(agentName);
+  if (!entry || entry.status !== 'running') return;
+  entry.files.add(file);
+  entry.lastFile = file;
+  scheduleChips();
+}
+
 function replyPermission(request, decision) {
   api.permissions
     .reply({
@@ -881,6 +1412,7 @@ function replyPermission(request, decision) {
     .then(() => {
       state.permissions = state.permissions.filter((item) => item.id !== request.id);
       renderPermissionBar();
+      scheduleChips();
     })
     .catch((error) => toast(error.message || String(error), 'error'));
 }
@@ -1009,6 +1541,16 @@ async function runPrompt() {
 
 /* ---------- Run/live events ---------- */
 
+function exitStatus(value) {
+  if (value === 'done' || value === 'succeeded') return 'done';
+  if (value === 'interrupted') return 'interrupted';
+  return 'error';
+}
+
+function agentLabel(name) {
+  return name === '__general__' ? 'Geral' : name;
+}
+
 function handleRunEvent(event) {
   if (!event || !event.executionId) return;
   if (event.type === 'start') {
@@ -1018,6 +1560,26 @@ function handleRunEvent(event) {
       state.currentSessionByAgent.set(event.agent, event.sessionId);
       if (state.activeAgentName === event.agent) state.activitySession = event.sessionId;
     }
+    // O main manda o live:update "iniciando" antes deste evento; reaproveita a
+    // entrada já criada para não duplicar o card nem o anúncio.
+    const details = {
+      executionId: event.executionId,
+      sessionId: event.sessionId || null,
+      startedAt: event.startedAt,
+      prompt: event.command ? `/${event.command} ${event.args || ''}` : event.prompt,
+    };
+    const current = workFor(event.agent);
+    if (current && current.status === 'running' && !current.executionId) {
+      Object.assign(current, {
+        executionId: details.executionId,
+        sessionId: details.sessionId || current.sessionId,
+        startedAt: toMs(details.startedAt),
+        prompt: String(details.prompt || '').trim(),
+      });
+    } else {
+      startWork(event.agent, details);
+      announce(`${agentLabel(event.agent)} começou a trabalhar.`);
+    }
     setStatus(event.agent, 'running', event.executionId, 'iniciando');
     renderChips();
     loadHistory().catch(() => {});
@@ -1026,8 +1588,14 @@ function handleRunEvent(event) {
   }
 
   if (event.type === 'exit') {
+    const status = exitStatus(event.status);
     state.activeExecutionByAgent.delete(event.agent);
-    setStatus(event.agent, event.status === 'done' ? 'done' : 'error', null, statusLabel(event.status));
+    const entry = workFor(event.agent);
+    if (entry && event.usage) entry.usage = event.usage;
+    if (finishWork(event.agent, status)) {
+      announce(`${agentLabel(event.agent)}: ${statusLabel(status)}.`);
+    }
+    setStatus(event.agent, status, null, statusLabel(status));
     state.historyReady = false;
     loadHistory().catch(() => {});
     renderChips();
@@ -1048,6 +1616,26 @@ function scheduleChips() {
 function handleLiveUpdate(update) {
   if (!update || !update.agent) return;
   state.live.set(update.agent, update);
+  if (update.sessionId && update.usage) state.usageBySession.set(update.sessionId, update.usage);
+
+  let entry = workFor(update.agent);
+  if (update.state === 'running') {
+    // Subagentes (sessões filhas) só chegam por aqui, sem run:event.
+    if (!entry || entry.status !== 'running') {
+      entry = startWork(update.agent, { sessionId: update.sessionId, startedAt: update.updatedAt });
+      announce(`${agentLabel(update.agent)} começou a trabalhar.`);
+    }
+    entry.detail = update.detail || entry.detail;
+    if (update.sessionId && !entry.sessionId) entry.sessionId = update.sessionId;
+    if (update.usage) entry.usage = update.usage;
+  } else if (entry && entry.status === 'running' && ['done', 'error', 'interrupted'].includes(update.state)) {
+    if (update.usage) entry.usage = update.usage;
+    // Execuções com executionId terminam pelo run:event; aqui ficam os subagentes.
+    if (!state.activeExecutionByAgent.has(update.agent) && finishWork(update.agent, update.state)) {
+      announce(`${agentLabel(update.agent)}: ${statusLabel(update.state)}.`);
+    }
+  }
+
   scheduleChips();
   if (state.activeAgentName === update.agent) renderActivityStatus();
 }
@@ -1673,7 +2261,9 @@ function searchData(term) {
     return (
       agent.name.toLowerCase().includes(query) ||
       (agent.description || '').toLowerCase().includes(query) ||
-      (agent.model || '').toLowerCase().includes(query)
+      (agent.model || '').toLowerCase().includes(query) ||
+      (agent.categoryLabel || '').toLowerCase().includes(query) ||
+      (agent.category || '').toLowerCase().includes(query)
     );
   });
 
@@ -1708,7 +2298,7 @@ function renderSearch(term) {
           icon: agent.icon || initials(agent.name),
           color: agent.color,
           name: agent.name,
-          sub: `${originLabel(agent.origin)} · ${modeLabel(agent.mode)} · ${agent.description || 'sem descrição'}`,
+          sub: `${categoryOf(agent).label} · ${originLabel(agent.origin)} · ${modeLabel(agent.mode)} · ${agent.description || 'sem descrição'}`,
           onSelect: () => {
             closeSearch();
             openAgent(agent.name);
@@ -1803,17 +2393,16 @@ function bindUi() {
   el('reload-button').addEventListener('click', refresh);
   el('search-button').addEventListener('click', openSearch);
   el('history-button').addEventListener('click', openGeneralHistory);
+  el('mascot-toggle').addEventListener('click', () => setMascots(!state.mascots));
   el('run-prompt-button').addEventListener('click', runPrompt);
-  el('activity-stop').addEventListener('click', async () => {
-    const agent = state.activeAgentName;
-    const executionId = state.activeExecutionByAgent.get(agent);
-    if (!executionId) return;
-    try {
-      const result = await api.cancel(executionId);
-      if (!result.ok) toast(result.message || 'Não foi possível parar.', 'error');
-    } catch (error) {
-      toast(error.message || String(error), 'error');
+  el('activity-stop').addEventListener('click', () => {
+    if (state.activeAgentName) stopExecution(state.activeAgentName);
+  });
+  el('work-clear').addEventListener('click', () => {
+    for (const [name, entry] of state.work) {
+      if (entry.status !== 'running') state.work.delete(name);
     }
+    renderWorkBoard();
   });
   el('activity-new-session').addEventListener('click', () => {
     if (!state.activeAgentName) return;
@@ -2005,10 +2594,13 @@ function wireApiEvents() {
   api.onPermissionAsked((request) => {
     state.permissions.push(request);
     renderPermissionBar();
+    announce(`${agentLabel(request.agent || 'Um agente')} pede permissão.`);
+    scheduleChips();
   });
   api.onPermissionReplied((reply) => {
     state.permissions = state.permissions.filter((item) => item.id !== reply.requestID);
     renderPermissionBar();
+    scheduleChips();
   });
 
   api.onMeetingEvent((event) => {
@@ -2055,7 +2647,11 @@ function wireApiEvents() {
 
 async function init() {
   loadFavorites();
+  loadCategoryPrefs();
+  loadMascotPref();
   bindUi();
+  renderMascotToggle();
+  setInterval(tickClocks, 1000);
 
   if (!api) {
     el('warning-banner').textContent =

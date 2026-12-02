@@ -1,18 +1,18 @@
 # Agent Bar
 
-Barra desktop (Electron) para descobrir e executar os agentes e comandos do
-OpenCode do projeto e do usuário. O nome da pasta continua `atlas-bar/`, mas o
-título exibido é **Agent Bar**.
+Barra desktop (Electron) para descobrir, organizar por categoria e executar os
+agentes e comandos do OpenCode do projeto e do usuário, acompanhando em tempo
+real o que cada agente está fazendo.
 
 ## Como rodar
 
 ```bash
-cd atlas-bar
+cd agent-bar
 npm install
 npm start
 ```
 
-O projeto OpenCode é o diretório pai de `atlas-bar/` por padrão. Para apontar
+O projeto OpenCode é o diretório pai de `agent-bar/` por padrão. Para apontar
 para outro projeto:
 
 ```bash
@@ -113,23 +113,141 @@ Projeto vence global para comandos de mesmo nome.
 
 ### `agents.json` (opcional)
 
-`atlas-bar/agents.json` serve **apenas** para sobrescrever a descoberta
-automática:
+`agent-bar/agents.json` serve **apenas** para sobrescrever a descoberta
+automática (`category`, `icon`, `color`, `order`, `hidden`, `mascot`):
 
 ```json
 {
-  "atlas": { "icon": "🧭", "color": "#14B8A6", "order": 1 },
+  "atlas": { "category": "planejamento", "icon": "🧭", "color": "#14B8A6", "order": 1 },
   "cajueiro": { "hidden": true }
 }
 ```
 
 Sem esse arquivo, tudo vem da descoberta. Veja `agents.json.example`.
 
+### Categorias
+
+Os agentes aparecem agrupados por categoria, com filtro no topo (contagem de
+agentes e de quantos estão rodando) e grupos recolhíveis (o estado fica salvo).
+A categoria de cada agente é resolvida nesta ordem:
+
+1. `category` no `agents.json` do Agent Bar;
+2. `category` no frontmatter do agente ou na chave `agent` do `opencode.json`;
+3. agentes embutidos do OpenCode (`build`, `plan`, `explore`, `general`…) ficam
+   em **OpenCode (embutidos)**;
+4. palavras-chave no nome e na descrição (agente novo já entra numa categoria
+   sem configurar nada);
+5. **Outros**.
+
+Categorias do catálogo (`lib/categories.js`):
+
+| id | Rótulo |
+| --- | --- |
+| `planejamento` | 🧭 Planejamento |
+| `analise` | 📚 Análise e documentação |
+| `desenvolvimento` | 🛠 Desenvolvimento |
+| `ui` | 🎨 Design e UI |
+| `qa` | 🧪 QA e testes |
+| `dados` | 📊 Dados e consultas |
+| `opencode` | ⚙ OpenCode (embutidos) |
+| `outros` | ◆ Outros |
+
+O valor aceita o id ou o rótulo (sem diferença de acento/caixa). Qualquer outro
+texto, como `"Infra & Deploy"`, cria uma categoria própria. Prefira definir a
+categoria no `agents.json`: assim os arquivos de agente do OpenCode não recebem
+campos que ele não conhece. O modal do agente mostra a categoria e de onde ela
+veio (manual, arquivo, embutido ou inferida). Os seletores de agente das telas
+de Specs e Hooks também agrupam por categoria.
+
 ### Atualização em tempo real
 
 `fs.watch` observa as pastas de agentes/comandos, os `opencode.json(c)` e o
 `agents.json`. Um debounce de 400 ms evita múltiplas descobertas seguidas. O
 botão **Recarregar** força a leitura.
+
+## Mascotes
+
+Cada agente tem um rosto original em SVG (`renderer/mascot.js`), desenhado no
+navegador, sem imagens nem bibliotecas:
+
+- **corpo e acessório** vêm da categoria: bandeirinha (Planejamento), óculos
+  (Análise), broto (Desenvolvimento), brilho (Design e UI), antena (QA), fone
+  (Dados), raio (OpenCode); a **cor** vem de `color` do agente;
+- a **expressão mostra o estado real**: ocioso, trabalhando, pensando,
+  esperando sua permissão, concluído, erro ou interrompido. O rosto não
+  "promete" nada que o status não diga, e o texto de status continua sendo a
+  informação principal;
+- o botão **Mascotes** na barra superior volta aos ícones (`icon`/iniciais); a
+  escolha fica salva no navegador;
+- o SVG é decorativo para leitores de tela (`aria-hidden`) e as animações param
+  com "reduzir movimento" do sistema.
+
+Forma e acessório podem ser trocados por agente no `agents.json`:
+
+```json
+{ "atlas": { "mascot": { "shape": "blob", "accessory": "antenna" } } }
+```
+
+Formas: `circle`, `squircle`, `hex`, `pill`, `square`, `blob`. Acessórios:
+`antenna`, `flag`, `sparkle`, `sprout`, `headset`, `glasses`, `bolt`, `none`.
+
+## Trabalho ao vivo
+
+O painel **Trabalho ao vivo**, no topo da aba Agentes, mostra todos os agentes
+trabalhando ao mesmo tempo, inclusive subagentes delegados (sessões filhas):
+
+- o que o agente está fazendo agora: `pensando`, `lendo app.dart`,
+  `rodando flutter analyze`, `delegando a explore`, `nova tentativa 2`…
+  (o nome real da ferramenta vem de `session.tool.input.started`);
+- tempo decorrido, atualizado a cada segundo;
+- ferramentas usadas, arquivos tocados (o último abre com um clique), novas
+  tentativas e custo/tokens da sessão (`session.usage.updated`);
+- destaque em amarelo e botão **Responder** quando o agente espera uma
+  permissão sua;
+- **Abrir** e **Parar** direto no card.
+
+Execuções finalizadas continuam no painel por 30 minutos (no máximo 6), com o
+resultado: concluído, erro ou interrompido. **Limpar finalizados** tira todas.
+Início, fim e pedidos de permissão são anunciados para leitores de tela
+(`aria-live`), e as atualizações ao vivo não tiram o foco do teclado do card
+selecionado.
+
+## Barra do sistema e terminal (Linux/GNOME)
+
+Quem está trabalhando, e em qual projeto, aparece fora do app também:
+
+- **barra superior do GNOME** (extensão `agent-bar@agent-bar.local`, GNOME
+  43/44): `● atlas · CAJUEIRO-DA-PRAIA +1`, ou `⚠ prometeu aguarda você`
+  quando há permissão pendente; o menu lista cada agente com projeto, ação,
+  tempo e origem (`interface` ou `terminal`);
+- **terminal**: `agent-bar-status` (uma linha por agente), `--watch` (ao
+  vivo), `--short` (resumo para prompt/tmux) e `--json`.
+
+Fontes:
+
+- **interface**: o Agent Bar publica os agentes que rodam nele;
+- **terminal**: o TUI e o `opencode run` usam o serviço de fundo do OpenCode
+  (`opencode service`), não o servidor do Agent Bar. O `agent-bar-monitor`
+  (serviço systemd do usuário) escuta esse serviço, descobrindo o endereço
+  com `opencode service status` e usando a senha de
+  `~/.config/opencode/service.json`.
+
+As duas gravam em `$XDG_STATE_HOME/agent-bar/sources/*.json` (padrão
+`~/.local/state`), com escrita atômica; fonte de processo encerrado é
+ignorada. A extensão e o comando só leem esses arquivos.
+
+Instalação (usuário atual, sem sudo):
+
+```bash
+node scripts/install-linux.js          # ou: npm run install:linux
+systemctl --user daemon-reload
+systemctl --user enable --now agent-bar-monitor.service
+# Wayland: saia e entre na sessão, depois:
+gnome-extensions enable agent-bar@agent-bar.local
+```
+
+`node scripts/install-linux.js --remove` desfaz. Reinicie o Agent Bar para
+ele começar a publicar o status da interface.
 
 ## Servidor e tempo real
 
@@ -147,9 +265,15 @@ encerrado junto com o app:
    `POST /api/session/{id}/interrupt` e lista mensagens com
    `GET /api/session/{id}/message`.
 
-Os eventos SSE alimentam Atividade, Histórico, status ao vivo e a Reunião. Se
-o servidor não estiver disponível, o app mantém o fallback por
-`opencode run` com spawn.
+Os eventos SSE alimentam Atividade, Histórico, status ao vivo, o painel
+Trabalho ao vivo e a Reunião. Eventos usados: `session.created`,
+`session.step.started`, `session.reasoning.started`,
+`session.tool.input.started`, `session.tool.called/success/failed`,
+`session.text.delta/ended`, `session.retry.scheduled`,
+`session.usage.updated`, `filesystem.changed`, `session.step.ended`,
+`permission.asked/replied`, `session.execution.succeeded/failed/interrupted` e
+`session.idle`. Se o servidor não estiver disponível, o app mantém o fallback
+por `opencode run` com spawn.
 
 ### Execução
 
@@ -161,13 +285,15 @@ o servidor não estiver disponível, o app mantém o fallback por
   template (`$ARGUMENTS`/`$1..$9`) quando o CLI não tem `--command`.
 
 Cada execução ganha um `executionId` e um `sessionId`, status individual
-(`ocioso`, `rodando`, `concluído`, `erro`) e log separado. Agentes diferentes
+(`ocioso`, `rodando`, `concluído`, `erro`, `interrompido`) e log separado.
+**Parar** resulta em `interrompido`, não em erro, tanto pelo servidor quanto
+pelo fallback. Agentes diferentes
 podem rodar ao mesmo tempo; o mesmo agente no mesmo projeto só aceita uma
 execução por vez. O botão **Parar** interrompe a sessão no servidor.
 
 ## Histórico
 
-Os dados ficam em `atlas-bar/data/history/`:
+Os dados ficam em `agent-bar/data/history/`:
 
 - um `.jsonl` por sessão, com prompt, respostas, ferramentas, arquivos,
   permissões, erros e status;
@@ -216,7 +342,7 @@ participantes durante a reunião.
 
 Ao final, o anfitrião gera a ata (decisões, pendências, responsáveis e
 arquivos alterados), salva em
-`atlas-bar/data/reunioes/<data>-<anfitriao>-<id>.md` e vincula ao histórico.
+`agent-bar/data/reunioes/<data>-<anfitriao>-<id>.md` e vincula ao histórico.
 Modelos ficam em `data/reunioes/models.json`.
 
 Concorrência e segurança:
@@ -233,7 +359,7 @@ Concorrência e segurança:
 As abas **Specs**, **Hooks** e **Steering** (atalhos **Alt+2/3/4**; **Alt+1** volta
 para Agentes) usam o mesmo formato de arquivos do Kiro, em `.kiro/` na raiz do
 projeto. Esses arquivos podem ir para o Git; a autorização de hooks fica em
-`atlas-bar/data/` e não vai.
+`agent-bar/data/` e não vai.
 
 ### Steering
 
@@ -343,12 +469,14 @@ Configuração em `settings.json`:
 
 ## Interface
 
-- Chips por agente, com rolagem horizontal; subagentes em grupo separado.
-- Badges de origem (`projeto`/`global`/`embutido`) e tipo
+- Painel **Trabalho ao vivo** no topo (veja acima).
+- Chips por agente agrupados por categoria, com filtro e grupos recolhíveis;
+  dentro de cada grupo, subagentes depois dos agentes primários.
+- Badges de categoria, origem (`projeto`/`global`/`embutido`) e tipo
   (`primary`/`subagent`/`all`).
 - Indicador ao vivo no card: ponto animado e texto como “respondendo”,
   “editando arquivo” ou “rodando bash”.
-- Busca rápida por agente ou comando em **Ctrl/Cmd+K**.
+- Busca rápida por agente, categoria ou comando em **Ctrl/Cmd+K**.
 - Favoritos (estrela) persistidos em `localStorage` e fixados no início.
 - Painel do agente com abas **Atividade | Histórico | Reunião**.
 - **Atividade:** linha do tempo em streaming, ferramentas recolhíveis, arquivos
@@ -371,13 +499,14 @@ Configuração em `settings.json`:
   fallback, via `spawn` com array de argumentos (`shell: false`)
 - nomes de agente/comando validados contra a descoberta antes de executar
 - permissões `ask` nunca são autoaprovadas; a decisão é sempre do usuário
-- abertura de arquivos restrita ao projeto e a `atlas-bar/data/`
+- abertura de arquivos restrita ao projeto e a `agent-bar/data/`
 - servidor encerrado junto com o app; SSE reconecta sozinho
 - CSP restritiva na página; navegação e `window.open` bloqueados
 
 ## Diferenças de versão do OpenCode
 
-Testado com **OpenCode v2.3.2**:
+Testado com **OpenCode v2.3.2** e conferido contra a especificação OpenAPI do
+**v2.4.1** (todos os eventos acima existem nessa versão):
 
 | Recurso | v2.3.2 | Comportamento do Agent Bar |
 | --- | --- | --- |
@@ -398,11 +527,15 @@ flags do CLI.
 ## Estrutura
 
 ```
-atlas-bar/
+agent-bar/
   main.js              processo principal, IPC, servidor, SSE e fs.watch
   preload.js           ponte mínima e segura
   lib/
     discovery.js       descoberta de agentes/comandos e prioridade
+    activity.js        frase da ação atual ("lendo app.dart", "rodando …")
+    livestatus.js      status ao vivo para a barra do sistema e o terminal
+    servicemonitor.js  sessões do serviço de fundo do OpenCode (terminal)
+    categories.js      catálogo de categorias, inferência e prioridade
     frontmatter.js     parser de frontmatter
     jsonc.js           parser de JSONC
     runner.js          fallback via opencode run
@@ -420,13 +553,14 @@ atlas-bar/
     index.html
     styles.css
     app.js
+    mascot.js          rostos SVG dos agentes (forma, acessório e expressão)
     kiro.js            telas de Specs, Hooks e Steering
   data/
     history/           histórico persistido (criado em runtime)
     reunioes/          atas e modelos de reunião
     exports/           exportações Markdown
-  test/                testes de frontmatter, JSONC, runner, descoberta, histórico, settings, reunião,
-                       glob, steering, specs, hooks e watcher
+  test/                testes de frontmatter, JSONC, runner, descoberta, categorias, histórico,
+                       settings, reunião, glob, steering, specs, hooks e watcher
   agents.json.example
   settings.example.json
 ```
@@ -434,8 +568,7 @@ atlas-bar/
 ## Testes
 
 ```bash
-cd atlas-bar
+cd agent-bar
 npm test
 npm run check
 ```
-# agent-bar

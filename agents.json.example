@@ -1,8 +1,16 @@
 {
   "atlas": {
+    "category": "planejamento",
     "icon": "🧭",
     "color": "#14B8A6",
     "order": 1
+  },
+  "flux": {
+    "category": "Design e UI",
+    "mascot": { "shape": "blob", "accessory": "sparkle" }
+  },
+  "meu-agente": {
+    "category": "Infra & Deploy"
   },
   "cajueiro": {
     "hidden": true

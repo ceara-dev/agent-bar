@@ -23,6 +23,9 @@
       </div>
 
       <div class="top-actions">
+        <button id="mascot-toggle" class="button ghost" type="button" aria-pressed="true">
+          <span aria-hidden="true">☺</span> Mascotes
+        </button>
         <button id="history-button" class="button ghost" type="button">Histórico</button>
         <button id="search-button" class="button ghost" type="button">
           <span class="search-hint"><span class="glyph" aria-hidden="true">⌕</span>Buscar agente ou comando</span>
@@ -52,21 +55,21 @@
     <div id="permission-bar" class="permission-bar hidden" role="alert"></div>
 
     <main id="view-agents" class="content view">
-      <section class="agent-group" aria-labelledby="primary-heading">
+      <section id="work-board" class="work-board" aria-labelledby="work-heading">
         <div class="group-heading">
-          <h2 id="primary-heading">Agentes</h2>
-          <span id="primary-count" class="muted"></span>
+          <h2 id="work-heading">Trabalho ao vivo</h2>
+          <span id="work-summary" class="muted"></span>
+          <button id="work-clear" class="button ghost small hidden" type="button">
+            Limpar finalizados
+          </button>
         </div>
-        <div id="primary-bar" class="chip-bar" role="list"></div>
+        <div id="work-list" class="work-list" role="list"></div>
       </section>
 
-      <section class="agent-group" aria-labelledby="subagent-heading">
-        <div class="group-heading">
-          <h2 id="subagent-heading">Subagentes</h2>
-          <span id="subagent-count" class="muted"></span>
-        </div>
-        <div id="subagent-bar" class="chip-bar" role="list"></div>
-      </section>
+      <div class="category-toolbar">
+        <div id="category-filter" class="category-filter" role="toolbar" aria-label="Filtrar agentes por categoria"></div>
+      </div>
+      <div id="category-groups" class="category-groups"></div>
 
       <section id="empty-state" class="empty-state hidden">
         <div class="empty-icon" aria-hidden="true">◇</div>
@@ -179,7 +182,9 @@ Instruções do agente.</code></pre>
             <div class="activity-toolbar">
               <div>
                 <span id="activity-status" class="status-line">ocioso</span>
+                <span id="activity-detail" class="muted"></span>
                 <span id="activity-session" class="muted mono"></span>
+                <span id="activity-usage" class="muted mono"></span>
               </div>
               <div class="panel-actions compact">
                 <button id="activity-new-session" class="button ghost small hidden" type="button">
@@ -433,7 +438,10 @@ Instruções do agente.</code></pre>
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <!-- Anúncios de início/fim de execução para leitores de tela -->
+    <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
+    <script src="mascot.js"></script>
     <script src="app.js"></script>
     <script src="kiro.js"></script>
   </body>

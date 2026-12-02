@@ -1,0 +1,7 @@
+{
+  "uuid": "agent-bar@agent-bar.local",
+  "name": "Agent Bar",
+  "description": "Mostra na barra superior qual agente do OpenCode está trabalhando e em qual projeto, vindo do Agent Bar (interface) ou do terminal.",
+  "shell-version": ["43", "44"],
+  "version": 1
+}
